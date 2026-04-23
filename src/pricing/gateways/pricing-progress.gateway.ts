@@ -8,6 +8,7 @@ import {
 } from '@nestjs/websockets';
 import type { Server, Socket } from 'socket.io';
 import type { PricingProgressEvent } from '../types/pricing-progress.types';
+import { normalizeProgressRunId } from '../utils/progress-run-id.util';
 
 type SubscribePayload = {
   runId?: unknown;
@@ -30,7 +31,7 @@ export class PricingProgressGateway {
     @ConnectedSocket() client: Socket,
     @MessageBody() payload: SubscribePayload,
   ): void {
-    const runId = normalizeRunId(payload?.runId);
+    const runId = normalizeProgressRunId(payload?.runId);
     if (runId === null) {
       client.emit('pricing.error', { message: 'Invalid progress run id.' });
       return;
@@ -45,7 +46,7 @@ export class PricingProgressGateway {
     @ConnectedSocket() client: Socket,
     @MessageBody() payload: SubscribePayload,
   ): void {
-    const runId = normalizeRunId(payload?.runId);
+    const runId = normalizeProgressRunId(payload?.runId);
     if (runId === null) {
       return;
     }
@@ -59,21 +60,4 @@ export class PricingProgressGateway {
       `Progress emitted runId=${event.runId} phase=${event.phase} status=${event.status}${event.percent !== undefined ? ` percent=${event.percent}` : ''}`,
     );
   }
-}
-
-function normalizeRunId(value: unknown): string | null {
-  if (typeof value !== 'string') {
-    return null;
-  }
-
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return null;
-  }
-
-  if (trimmed.length > 120) {
-    return null;
-  }
-
-  return /^[a-zA-Z0-9_-]+$/.test(trimmed) ? trimmed : null;
 }

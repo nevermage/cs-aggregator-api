@@ -16,6 +16,14 @@ npm install
 
 ## Run
 
+Create local env file from template:
+
+```bash
+cp .env.dist .env
+```
+
+Then start:
+
 ```bash
 npm run start:dev
 ```
@@ -44,6 +52,7 @@ curl "http://localhost:3000/pricing/popular-steam-vs-dmarket?targetSteamAmountUs
 You can configure via shell env or `.env` loader of your choice.
 
 - `PORT` - app port (default `3000`)
+- `CORS_ORIGIN` - comma-separated allowed origins for HTTP + WS CORS (default `http://localhost:5173`)
 - `STEAM_APP_ID` - Steam app id (default `730`)
 - `STEAM_TIMEOUT_MS` - Steam request timeout (default `8000`)
 - `STEAM_MIN_DELAY_MS` - minimal delay between Steam requests (default `1200`)
@@ -55,6 +64,7 @@ You can configure via shell env or `.env` loader of your choice.
 - `DMARKET_API_BASE_URL` - DMarket API URL (default `https://api.dmarket.com`)
 - `DMARKET_GAME_ID` - DMarket game id for CS2 (default `a8db`)
 - `DMARKET_TIMEOUT_MS` - DMarket request timeout (default `9000`)
+- `DMARKET_TITLE_SEARCH_LIMIT` - max items requested from DMarket per title lookup (default `20`)
 - `DMARKET_USE_AUTH` - `true`/`false`, send `X-Api-Key` when `true` (default `false`)
 - `DMARKET_API_KEY` - your DMarket API key
 - `DMARKET_MIN_DELAY_MS` - minimal delay between DMarket requests (default `120` auth / `600` public)
@@ -62,6 +72,7 @@ You can configure via shell env or `.env` loader of your choice.
 - `DMARKET_RETRY_BASE_DELAY_MS` - base retry delay in ms for DMarket `429` (default `1000`)
 - `DMARKET_CACHE_TTL_MS` - cache TTL for successful DMarket title lookups (default `120000`)
 - `DMARKET_NEGATIVE_CACHE_TTL_MS` - cache TTL for empty DMarket title lookups (default `30000`)
+- `PRICING_RESPONSE_CACHE_TTL_MS` - cache TTL for full endpoint response cache (default `30000`)
 - `RATE_LIMIT_WINDOW_MS` - incoming request window for endpoint limit (default `60000`)
 - `RATE_LIMIT_MAX_REQUESTS` - max calls per IP during window (default `10`)
 

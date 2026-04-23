@@ -1,12 +1,6 @@
-type RequestQuery = Record<string, unknown>;
+import type { PricingRequestContext } from '../types/pricing-request.types';
 
-type RequestWithQuery = {
-  originalUrl?: string;
-  path?: string;
-  query?: RequestQuery;
-};
-
-export function buildPricingRequestCacheKey(request: RequestWithQuery): string {
+export function buildPricingRequestCacheKey(request: PricingRequestContext): string {
   const routePath = getRoutePath(request);
   const query = request.query ?? {};
   const keys = Object.keys(query).sort();
@@ -49,7 +43,7 @@ function serializeQueryValue(value: unknown): string | null {
   return null;
 }
 
-function getRoutePath(request: RequestWithQuery): string {
+function getRoutePath(request: PricingRequestContext): string {
   if (request.path && request.path.length > 0) {
     return request.path;
   }

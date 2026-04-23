@@ -6,6 +6,7 @@ import {
   Injectable,
 } from '@nestjs/common';
 import { PricingResponseCacheService } from '../services/pricing-response-cache.service';
+import type { RateLimitRequestContext } from '../types/pricing-request.types';
 import { buildPricingRequestCacheKey } from '../utils/pricing-cache-key.util';
 
 type RateLimitBucket = {
@@ -28,14 +29,7 @@ export class SimpleRateLimitGuard implements CanActivate {
   ) {}
 
   canActivate(context: ExecutionContext): boolean {
-    const request = context.switchToHttp().getRequest<{
-      ip?: string;
-      headers?: Record<string, string | string[] | undefined>;
-      socket?: { remoteAddress?: string };
-      originalUrl?: string;
-      path?: string;
-      query?: Record<string, unknown>;
-    }>();
+    const request = context.switchToHttp().getRequest<RateLimitRequestContext>();
     const cacheKey = buildPricingRequestCacheKey(request);
     if (this.pricingResponseCacheService.hasFreshValue(cacheKey)) {
       return true;
@@ -79,11 +73,7 @@ export class SimpleRateLimitGuard implements CanActivate {
   }
 }
 
-function extractClientKey(request: {
-  ip?: string;
-  headers?: Record<string, string | string[] | undefined>;
-  socket?: { remoteAddress?: string };
-}): string {
+function extractClientKey(request: RateLimitRequestContext): string {
   const forwardedFor = request.headers?.['x-forwarded-for'];
   if (typeof forwardedFor === 'string' && forwardedFor.length > 0) {
     return forwardedFor.split(',')[0].trim();

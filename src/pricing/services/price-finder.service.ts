@@ -1,13 +1,22 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { DmarketService } from './dmarket.service';
+import { DmarketService } from '../integrations/dmarket.service';
 import {
   SteamMarketService,
-  SteamOrderBookMetrics,
-  SteamPopularItem,
-} from './steam-market.service';
+  type SteamPopularItem,
+} from '../integrations/steam-market.service';
+import {
+  buildSteamItemView,
+  calculateProfitPercent,
+  centsToUsd,
+  findMaxSteamProceedsForRange,
+  getEstimatedSteamNet,
+  mapOrderBookView,
+  usdToCents,
+} from '../pricing.calculator';
 import type { PricingProgressPayload } from '../types/pricing-progress.types';
+import type { ComparedItem, PricingResponse } from '../types/pricing-response.types';
 
-type FindPopularParams = {
+export type FindPopularParams = {
   targetSteamAmountUsd: number;
   steamScanLimit: number;
   steamFeePercent: number;
@@ -15,31 +24,22 @@ type FindPopularParams = {
   onProgress?: (payload: PricingProgressPayload) => void;
 };
 
-type SteamItemView = {
-  title: string;
-  hashName: string;
-  popularityScore: number;
-  steamSellPriceUsd: number;
-  steamSellerProceedsUsd: number;
+type SelectedSteamItems = {
+  items: SteamPopularItem[];
+  scanned: number;
+  pagesFetched: number;
 };
 
-type ComparedItem = {
-  steamItem: SteamItemView;
-  orderBook: {
-    highestBuyUsd: number;
-    lowestSellUsd: number;
-    spreadPercent: number;
-    buyDepthNearTop: number;
-    sellDepthNearTop: number;
-    bidToAskDepthRatio: number;
-    sellabilityScore: number;
-  } | null;
-  dmarket: { itemId: string; priceUsd: number } | null;
-  comparison: {
-    profitUsd: number;
-    profitPercent: number | null;
-    targetReached: boolean;
-  } | null;
+type SteamRange = {
+  targetSteamAmountUsdCents: number;
+  minSteamProceedsUsdCents: number;
+  maxSteamProceedsUsdCents: number;
+};
+
+type ComparisonSummary = {
+  comparedItems: ComparedItem[];
+  sellabilityChecked: number;
+  sellabilityWithOrderBook: number;
 };
 
 @Injectable()
@@ -51,10 +51,10 @@ export class PriceFinderService {
     private readonly steamMarketService: SteamMarketService,
   ) {}
 
-  async findPopularSteamVsDmarketOpportunities(params: FindPopularParams) {
-    const reportProgress = (payload: PricingProgressPayload) => {
-      params.onProgress?.(payload);
-    };
+  async findPopularSteamVsDmarketOpportunities(
+    params: FindPopularParams,
+  ): Promise<PricingResponse> {
+    const reportProgress = this.createProgressReporter(params.onProgress);
 
     this.logger.log(
       `Started request target=${params.targetSteamAmountUsd} steamScanLimit=${params.steamScanLimit} fee=${params.steamFeePercent}% maxBuffer=${params.maxPriceBufferPercent}%`,
@@ -66,15 +66,15 @@ export class PriceFinderService {
       message: 'Preparing request parameters.',
     });
 
-    const targetSteamAmountUsdCents = usdToCents(params.targetSteamAmountUsd);
-    const minSteamProceedsUsdCents = targetSteamAmountUsdCents;
-    const maxSteamProceedsUsdCents = findMaxSteamProceedsForRange(
-      minSteamProceedsUsdCents,
+    const steamRange = this.resolveSteamRange(
+      params.targetSteamAmountUsd,
       params.maxPriceBufferPercent,
     );
+
     this.logger.log(
-      `Resolved Steam proceeds range min=${centsToUsd(minSteamProceedsUsdCents)} max=${centsToUsd(maxSteamProceedsUsdCents)}`,
+      `Resolved Steam proceeds range min=${centsToUsd(steamRange.minSteamProceedsUsdCents)} max=${centsToUsd(steamRange.maxSteamProceedsUsdCents)}`,
     );
+
     reportProgress({
       phase: 'init',
       status: 'done',
@@ -86,23 +86,24 @@ export class PriceFinderService {
       status: 'active',
       message: 'Scanning Steam items by popularity.',
     });
+
     const selectedSteamItems = await this.collectPopularSteamItemsInPriceRange({
-      minSteamProceedsUsdCents,
-      maxSteamProceedsUsdCents,
+      minSteamProceedsUsdCents: steamRange.minSteamProceedsUsdCents,
+      maxSteamProceedsUsdCents: steamRange.maxSteamProceedsUsdCents,
       steamScanLimit: params.steamScanLimit,
       steamFeePercent: params.steamFeePercent,
     });
+
     this.logger.log(
       `Steam scan completed: pages=${selectedSteamItems.pagesFetched}, scanned=${selectedSteamItems.scanned}, candidates=${selectedSteamItems.items.length}`,
     );
+
     reportProgress({
       phase: 'steamScan',
       status: 'done',
       message: `Steam scan completed with ${selectedSteamItems.items.length} candidates.`,
     });
 
-    const comparedItems: ComparedItem[] = [];
-    const totalCandidates = selectedSteamItems.items.length;
     reportProgress({
       phase: 'dmarketComparison',
       status: 'active',
@@ -110,12 +111,96 @@ export class PriceFinderService {
       percent: 0,
     });
 
+    const comparisonSummary = await this.compareCandidates({
+      selectedSteamItems,
+      steamFeePercent: params.steamFeePercent,
+      targetSteamAmountUsdCents: steamRange.targetSteamAmountUsdCents,
+      reportProgress,
+    });
+
+    if (selectedSteamItems.items.length === 0) {
+      reportProgress({
+        phase: 'dmarketComparison',
+        status: 'active',
+        message: 'No candidates to compare on DMarket.',
+        percent: 100,
+      });
+    }
+
+    reportProgress({
+      phase: 'dmarketComparison',
+      status: 'done',
+      message: 'DMarket comparison completed.',
+      percent: 100,
+    });
+
+    reportProgress({
+      phase: 'finalize',
+      status: 'active',
+      message: 'Finalizing and sorting opportunities.',
+    });
+
+    const response = this.buildResponse({
+      params,
+      steamRange,
+      selectedSteamItems,
+      comparisonSummary,
+    });
+
+    this.logger.log(
+      `Completed request: compared=${response.items.length}, withDmarket=${response.items.filter((item) => item.comparison !== null).length}`,
+    );
+
+    reportProgress({
+      phase: 'finalize',
+      status: 'done',
+      message: 'Response ready.',
+    });
+
+    return response;
+  }
+
+  private createProgressReporter(
+    onProgress: FindPopularParams['onProgress'],
+  ): (payload: PricingProgressPayload) => void {
+    return (payload: PricingProgressPayload) => {
+      onProgress?.(payload);
+    };
+  }
+
+  private resolveSteamRange(
+    targetSteamAmountUsd: number,
+    maxPriceBufferPercent: number,
+  ): SteamRange {
+    const targetSteamAmountUsdCents = usdToCents(targetSteamAmountUsd);
+    const minSteamProceedsUsdCents = targetSteamAmountUsdCents;
+    const maxSteamProceedsUsdCents = findMaxSteamProceedsForRange(
+      minSteamProceedsUsdCents,
+      maxPriceBufferPercent,
+    );
+
+    return {
+      targetSteamAmountUsdCents,
+      minSteamProceedsUsdCents,
+      maxSteamProceedsUsdCents,
+    };
+  }
+
+  private async compareCandidates(params: {
+    selectedSteamItems: SelectedSteamItems;
+    steamFeePercent: number;
+    targetSteamAmountUsdCents: number;
+    reportProgress: (payload: PricingProgressPayload) => void;
+  }): Promise<ComparisonSummary> {
+    const comparedItems: ComparedItem[] = [];
+    const totalCandidates = params.selectedSteamItems.items.length;
+
     let lastDmarketPercent = 0;
     const emitDmarketPercent = (processed: number) => {
       const currentPercent = Math.floor((processed / totalCandidates) * 100);
       if (currentPercent > lastDmarketPercent) {
         lastDmarketPercent = currentPercent;
-        reportProgress({
+        params.reportProgress({
           phase: 'dmarketComparison',
           status: 'active',
           message: `DMarket comparison in progress (${currentPercent}%).`,
@@ -126,11 +211,11 @@ export class PriceFinderService {
 
     let sellabilityChecked = 0;
     let sellabilityWithOrderBook = 0;
-    for (let i = 0; i < totalCandidates; i += 1) {
-      const steamItem = selectedSteamItems.items[i];
-      this.logger.log(
-        `DMarket compare ${i + 1}/${totalCandidates}: ${steamItem.title}`,
-      );
+
+    for (let index = 0; index < totalCandidates; index += 1) {
+      const steamItem = params.selectedSteamItems.items[index];
+      this.logger.log(`DMarket compare ${index + 1}/${totalCandidates}: ${steamItem.title}`);
+
       const orderBook = await this.steamMarketService.getOrderBookMetrics(
         steamItem.hashName,
       );
@@ -149,7 +234,7 @@ export class PriceFinderService {
           dmarket: null,
           comparison: null,
         });
-        emitDmarketPercent(i + 1);
+        emitDmarketPercent(index + 1);
         continue;
       }
 
@@ -159,15 +244,6 @@ export class PriceFinderService {
       );
       const profitUsdCents =
         steamNetUsdCents - cheapestDmarketItem.dmarketPriceUsdCents;
-      const profitPercent =
-        cheapestDmarketItem.dmarketPriceUsdCents > 0
-          ? Number(
-              (
-                (profitUsdCents / cheapestDmarketItem.dmarketPriceUsdCents) *
-                100
-              ).toFixed(2),
-            )
-          : null;
 
       comparedItems.push({
         steamItem: buildSteamItemView(steamItem, params.steamFeePercent),
@@ -178,77 +254,68 @@ export class PriceFinderService {
         },
         comparison: {
           profitUsd: centsToUsd(profitUsdCents),
-          profitPercent,
-          targetReached: steamNetUsdCents >= targetSteamAmountUsdCents,
+          profitPercent: calculateProfitPercent(
+            profitUsdCents,
+            cheapestDmarketItem.dmarketPriceUsdCents,
+          ),
+          targetReached: steamNetUsdCents >= params.targetSteamAmountUsdCents,
         },
       });
-      emitDmarketPercent(i + 1);
+
+      emitDmarketPercent(index + 1);
     }
 
-    if (totalCandidates === 0) {
-      reportProgress({
-        phase: 'dmarketComparison',
-        status: 'active',
-        message: 'No candidates to compare on DMarket.',
-        percent: 100,
-      });
-    }
-    reportProgress({
-      phase: 'dmarketComparison',
-      status: 'done',
-      message: 'DMarket comparison completed.',
-      percent: 100,
-    });
+    return {
+      comparedItems,
+      sellabilityChecked,
+      sellabilityWithOrderBook,
+    };
+  }
 
-    reportProgress({
-      phase: 'finalize',
-      status: 'active',
-      message: 'Finalizing and sorting opportunities.',
-    });
-
-    const sortedItems = comparedItems.sort((a, b) => {
-      const aProfitPercent =
-        a.comparison?.profitPercent ?? Number.NEGATIVE_INFINITY;
-      const bProfitPercent =
-        b.comparison?.profitPercent ?? Number.NEGATIVE_INFINITY;
+  private buildResponse(params: {
+    params: FindPopularParams;
+    steamRange: SteamRange;
+    selectedSteamItems: SelectedSteamItems;
+    comparisonSummary: ComparisonSummary;
+  }): PricingResponse {
+    const sortedItems = [...params.comparisonSummary.comparedItems].sort((a, b) => {
+      const aProfitPercent = a.comparison?.profitPercent ?? Number.NEGATIVE_INFINITY;
+      const bProfitPercent = b.comparison?.profitPercent ?? Number.NEGATIVE_INFINITY;
       return bProfitPercent - aProfitPercent;
     });
 
     const bestWithComparison = sortedItems.find(
       (item) => item.comparison !== null,
     );
-    const bestByProfit = bestWithComparison
-      ? {
-          title: bestWithComparison.steamItem.title,
-          profitUsd: bestWithComparison.comparison!.profitUsd,
-          profitPercent: bestWithComparison.comparison!.profitPercent,
-        }
-      : null;
 
-    this.logger.log(
-      `Completed request: compared=${sortedItems.length}, withDmarket=${sortedItems.filter((item) => item.comparison !== null).length}`,
-    );
-    reportProgress({
-      phase: 'finalize',
-      status: 'done',
-      message: 'Response ready.',
-    });
+    const bestByProfit =
+      bestWithComparison && bestWithComparison.comparison
+        ? {
+            title: bestWithComparison.steamItem.title,
+            profitUsd: bestWithComparison.comparison.profitUsd,
+            profitPercent: bestWithComparison.comparison.profitPercent,
+          }
+        : null;
 
     return {
       request: {
-        targetSteamAmountUsd: centsToUsd(targetSteamAmountUsdCents),
-        steamScanLimit: params.steamScanLimit,
-        steamFeePercent: params.steamFeePercent,
-        maxPriceBufferPercent: params.maxPriceBufferPercent,
+        targetSteamAmountUsd: centsToUsd(params.steamRange.targetSteamAmountUsdCents),
+        steamScanLimit: params.params.steamScanLimit,
+        steamFeePercent: params.params.steamFeePercent,
+        maxPriceBufferPercent: params.params.maxPriceBufferPercent,
       },
       marketContext: {
-        scannedSteamItems: selectedSteamItems.scanned,
-        steamPagesFetched: selectedSteamItems.pagesFetched,
-        candidateSteamItemsFound: selectedSteamItems.items.length,
-        sellabilityChecked,
-        sellabilityWithOrderBook,
-        minSteamSellerProceedsNeededUsd: centsToUsd(minSteamProceedsUsdCents),
-        maxSteamSellerProceedsAllowedUsd: centsToUsd(maxSteamProceedsUsdCents),
+        scannedSteamItems: params.selectedSteamItems.scanned,
+        steamPagesFetched: params.selectedSteamItems.pagesFetched,
+        candidateSteamItemsFound: params.selectedSteamItems.items.length,
+        sellabilityChecked: params.comparisonSummary.sellabilityChecked,
+        sellabilityWithOrderBook: params.comparisonSummary.sellabilityWithOrderBook,
+        minSteamSellerProceedsNeededUsd: centsToUsd(
+          params.steamRange.minSteamProceedsUsdCents,
+        ),
+        maxSteamSellerProceedsAllowedUsd: centsToUsd(
+          params.steamRange.maxSteamProceedsUsdCents,
+        ),
       },
       bestByProfit,
       items: sortedItems,
@@ -260,11 +327,7 @@ export class PriceFinderService {
     maxSteamProceedsUsdCents: number;
     steamScanLimit: number;
     steamFeePercent: number;
-  }): Promise<{
-    items: SteamPopularItem[];
-    scanned: number;
-    pagesFetched: number;
-  }> {
+  }): Promise<SelectedSteamItems> {
     const selected: SteamPopularItem[] = [];
     const seenNames = new Set<string>();
     let scanned = 0;
@@ -321,64 +384,4 @@ export class PriceFinderService {
 
     return { items: selected, scanned, pagesFetched };
   }
-}
-
-function findMaxSteamProceedsForRange(
-  minProceedsUsdCents: number,
-  maxPriceBufferPercent: number,
-): number {
-  return Math.ceil(minProceedsUsdCents * (1 + maxPriceBufferPercent / 100));
-}
-
-function calcSteamSellerProceeds(
-  grossPriceUsdCents: number,
-  feePercent: number,
-): number {
-  const multiplier = Math.max(0, 1 - feePercent / 100);
-  return Math.floor(grossPriceUsdCents * multiplier);
-}
-
-function getEstimatedSteamNet(
-  steamItem: SteamPopularItem,
-  steamFeePercent: number,
-): number {
-  return calcSteamSellerProceeds(steamItem.sellPriceUsdCents, steamFeePercent);
-}
-
-function buildSteamItemView(
-  steamItem: SteamPopularItem,
-  steamFeePercent: number,
-): SteamItemView {
-  const steamNetUsdCents = getEstimatedSteamNet(steamItem, steamFeePercent);
-  return {
-    title: steamItem.title,
-    hashName: steamItem.hashName,
-    popularityScore: steamItem.popularityScore,
-    steamSellPriceUsd: centsToUsd(steamItem.sellPriceUsdCents),
-    steamSellerProceedsUsd: centsToUsd(steamNetUsdCents),
-  };
-}
-
-function mapOrderBookView(orderBook: SteamOrderBookMetrics | null) {
-  if (!orderBook) {
-    return null;
-  }
-
-  return {
-    highestBuyUsd: centsToUsd(orderBook.highestBuyUsdCents),
-    lowestSellUsd: centsToUsd(orderBook.lowestSellUsdCents),
-    spreadPercent: orderBook.spreadPercent,
-    buyDepthNearTop: orderBook.buyDepthNearTop,
-    sellDepthNearTop: orderBook.sellDepthNearTop,
-    bidToAskDepthRatio: orderBook.bidToAskDepthRatio,
-    sellabilityScore: orderBook.sellabilityScore,
-  };
-}
-
-function usdToCents(value: number): number {
-  return Math.round(value * 100);
-}
-
-function centsToUsd(cents: number): number {
-  return Number((cents / 100).toFixed(2));
 }
