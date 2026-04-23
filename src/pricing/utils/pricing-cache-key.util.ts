@@ -6,29 +6,47 @@ type RequestWithQuery = {
   query?: RequestQuery;
 };
 
-export function buildPricingRequestCacheKey(
-  request: RequestWithQuery,
-): string {
+export function buildPricingRequestCacheKey(request: RequestWithQuery): string {
   const routePath = getRoutePath(request);
   const query = request.query ?? {};
   const keys = Object.keys(query).sort();
   const serialized = new URLSearchParams();
+  const excludedKeys = new Set(['progressRunId']);
 
   for (const key of keys) {
+    if (excludedKeys.has(key)) {
+      continue;
+    }
+
     const value = query[key];
     if (Array.isArray(value)) {
       for (const part of value) {
-        serialized.append(key, String(part));
+        const serializedValue = serializeQueryValue(part);
+        if (serializedValue !== null) {
+          serialized.append(key, serializedValue);
+        }
       }
       continue;
     }
 
-    if (value !== undefined && value !== null) {
-      serialized.set(key, String(value));
+    const serializedValue = serializeQueryValue(value);
+    if (serializedValue !== null) {
+      serialized.set(key, serializedValue);
     }
   }
 
   return `GET:${routePath}?${serialized.toString()}`;
+}
+
+function serializeQueryValue(value: unknown): string | null {
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return String(value);
+  }
+
+  return null;
 }
 
 function getRoutePath(request: RequestWithQuery): string {

@@ -31,6 +31,7 @@ Query params:
 - `steamScanLimit` (optional, default `10`, max `500`): max Steam items to scan while searching eligible candidates.
 - `steamFeePercent` (optional, default `15`): fallback fee if Steam seller proceeds are absent in response.
 - `maxPriceBufferPercent` (optional, default `15`, max `100`): allowed overshoot above target Steam proceeds.
+- `progressRunId` (optional): if set, backend emits live progress events to WebSocket room with the same id.
 
 Example:
 
@@ -69,6 +70,29 @@ You can configure via shell env or `.env` loader of your choice.
 ```bash
 npm run test
 npm run test:e2e
+```
+
+## Live progress (WebSocket)
+
+Namespace: `/pricing-progress`
+
+Client flow:
+1. Connect to namespace.
+2. Emit `pricing.subscribe` with `{ runId }`.
+3. Call REST endpoint with `progressRunId=runId`.
+4. Receive `pricing.progress` events.
+
+Progress event payload:
+
+```json
+{
+  "runId": "abc123",
+  "phase": "dmarketComparison",
+  "status": "active",
+  "message": "DMarket comparison in progress (42%).",
+  "percent": 42,
+  "timestamp": "2026-04-23T12:00:00.000Z"
+}
 ```
 
 ## Notes

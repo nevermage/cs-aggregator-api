@@ -11,7 +11,9 @@ describe('PricingController', () => {
   beforeEach(async () => {
     const app: TestingModule = await Test.createTestingModule({
       controllers: [PricingController],
-      providers: [{ provide: PriceFinderService, useValue: priceFinderService }],
+      providers: [
+        { provide: PriceFinderService, useValue: priceFinderService },
+      ],
     }).compile();
 
     controller = app.get<PricingController>(PricingController);
@@ -25,9 +27,11 @@ describe('PricingController', () => {
   });
 
   it('passes validated params for popular endpoint to service', async () => {
-    priceFinderService.findPopularSteamVsDmarketOpportunities.mockResolvedValue({
-      items: [],
-    });
+    priceFinderService.findPopularSteamVsDmarketOpportunities.mockResolvedValue(
+      {
+        items: [],
+      },
+    );
 
     const response = await controller.findPopularSteamVsDmarket(
       '12.35',
@@ -48,9 +52,11 @@ describe('PricingController', () => {
   });
 
   it('applies default steamScanLimit', async () => {
-    priceFinderService.findPopularSteamVsDmarketOpportunities.mockResolvedValue({
-      items: [],
-    });
+    priceFinderService.findPopularSteamVsDmarketOpportunities.mockResolvedValue(
+      {
+        items: [],
+      },
+    );
 
     await controller.findPopularSteamVsDmarket('12.35');
 

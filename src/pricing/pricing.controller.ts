@@ -7,8 +7,13 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { SimpleRateLimitGuard } from './guards/simple-rate-limit.guard';
+import { PricingProgressGateway } from './gateways/pricing-progress.gateway';
 import { PricingResponseCacheService } from './services/pricing-response-cache.service';
 import { PriceFinderService } from './services/price-finder.service';
+import type {
+  PricingProgressEvent,
+  PricingProgressPayload,
+} from './types/pricing-progress.types';
 import { buildPricingRequestCacheKey } from './utils/pricing-cache-key.util';
 
 @Controller('pricing')
@@ -16,6 +21,7 @@ export class PricingController {
   constructor(
     private readonly priceFinderService: PriceFinderService,
     private readonly pricingResponseCacheService: PricingResponseCacheService,
+    private readonly pricingProgressGateway: PricingProgressGateway,
   ) {}
 
   @Get('popular-steam-vs-dmarket')
@@ -31,6 +37,7 @@ export class PricingController {
     @Query('steamScanLimit') steamScanLimit?: string,
     @Query('steamFeePercent') steamFeePercent?: string,
     @Query('maxPriceBufferPercent') maxPriceBufferPercent?: string,
+    @Query('progressRunId') progressRunId?: string,
   ) {
     const targetUsd = Number(targetSteamAmountUsd);
     const parsedSteamScanLimit =
@@ -76,23 +83,86 @@ export class PricingController {
       );
     }
 
+    const normalizedProgressRunId = normalizeProgressRunId(progressRunId);
+    this.emitProgress(normalizedProgressRunId, {
+      phase: 'init',
+      status: 'active',
+      message: 'Request started.',
+    });
+
     const cacheKey = buildPricingRequestCacheKey(request);
     const cached =
-      this.pricingResponseCacheService.get<Awaited<ReturnType<PriceFinderService['findPopularSteamVsDmarketOpportunities']>>>(
-        cacheKey,
-      );
+      this.pricingResponseCacheService.get<
+        Awaited<
+          ReturnType<
+            PriceFinderService['findPopularSteamVsDmarketOpportunities']
+          >
+        >
+      >(cacheKey);
     if (cached !== null) {
+      this.emitProgress(normalizedProgressRunId, {
+        phase: 'done',
+        status: 'done',
+        message: 'Completed from cache.',
+      });
       return cached;
     }
 
-    const result = await this.priceFinderService.findPopularSteamVsDmarketOpportunities({
-      targetSteamAmountUsd: targetUsd,
-      steamScanLimit: Math.floor(parsedSteamScanLimit),
-      steamFeePercent: parsedSteamFeePercent,
-      maxPriceBufferPercent: parsedMaxPriceBufferPercent,
-    });
-    this.pricingResponseCacheService.set(cacheKey, result);
+    try {
+      const result =
+        await this.priceFinderService.findPopularSteamVsDmarketOpportunities({
+          targetSteamAmountUsd: targetUsd,
+          steamScanLimit: Math.floor(parsedSteamScanLimit),
+          steamFeePercent: parsedSteamFeePercent,
+          maxPriceBufferPercent: parsedMaxPriceBufferPercent,
+          onProgress: (payload) =>
+            this.emitProgress(normalizedProgressRunId, payload),
+        });
+      this.pricingResponseCacheService.set(cacheKey, result);
 
-    return result;
+      this.emitProgress(normalizedProgressRunId, {
+        phase: 'done',
+        status: 'done',
+        message: 'Processing completed.',
+      });
+
+      return result;
+    } catch (error) {
+      this.emitProgress(normalizedProgressRunId, {
+        phase: 'error',
+        status: 'error',
+        message: 'Search failed while processing external market data.',
+      });
+      throw error;
+    }
   }
+
+  private emitProgress(
+    runId: string | null,
+    payload: PricingProgressPayload,
+  ): void {
+    if (runId === null) {
+      return;
+    }
+
+    const event: PricingProgressEvent = {
+      runId,
+      ...payload,
+      timestamp: new Date().toISOString(),
+    };
+    this.pricingProgressGateway.emitProgress(event);
+  }
+}
+
+function normalizeProgressRunId(value: string | undefined): string | null {
+  if (!value) {
+    return null;
+  }
+
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 120) {
+    return null;
+  }
+
+  return /^[a-zA-Z0-9_-]+$/.test(trimmed) ? trimmed : null;
 }

@@ -40,7 +40,9 @@ export class DmarketService {
   private readonly retryBaseDelayMs = Number(
     process.env.DMARKET_RETRY_BASE_DELAY_MS ?? '1000',
   );
-  private readonly cacheTtlMs = Number(process.env.DMARKET_CACHE_TTL_MS ?? '120000');
+  private readonly cacheTtlMs = Number(
+    process.env.DMARKET_CACHE_TTL_MS ?? '120000',
+  );
   private readonly negativeCacheTtlMs = Number(
     process.env.DMARKET_NEGATIVE_CACHE_TTL_MS ?? '30000',
   );
@@ -356,7 +358,8 @@ function isCompatibleMarketTitle(
   }
 
   return (
-    normalizeComparableTitle(steamTitle) === normalizeComparableTitle(dmarketTitle)
+    normalizeComparableTitle(steamTitle) ===
+    normalizeComparableTitle(dmarketTitle)
   );
 }
 

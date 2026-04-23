@@ -76,7 +76,9 @@ export class SteamMarketService {
   private readonly requestTimeoutMs = Number(
     process.env.STEAM_TIMEOUT_MS ?? '8000',
   );
-  private readonly minDelayMs = Number(process.env.STEAM_MIN_DELAY_MS ?? '1200');
+  private readonly minDelayMs = Number(
+    process.env.STEAM_MIN_DELAY_MS ?? '1200',
+  );
   private readonly maxRetries = Number(process.env.STEAM_MAX_RETRIES ?? '2');
   private readonly retryBaseDelayMs = Number(
     process.env.STEAM_RETRY_BASE_DELAY_MS ?? '1500',
@@ -195,15 +197,20 @@ export class SteamMarketService {
       const spreadPercent = Number(
         (((lowestSell - highestBuy) / lowestSell) * 100).toFixed(2),
       );
-      const buyDepthNearTop = calcDepthNearTop(body.buy_order_graph, highestBuy, 0.01);
+      const buyDepthNearTop = calcDepthNearTop(
+        body.buy_order_graph,
+        highestBuy,
+        0.01,
+      );
       const sellDepthNearTop = calcDepthNearTop(
         body.sell_order_graph,
         lowestSell,
         0.01,
       );
-      const bidToAskDepthRatio = sellDepthNearTop > 0
-        ? Number((buyDepthNearTop / sellDepthNearTop).toFixed(4))
-        : 0;
+      const bidToAskDepthRatio =
+        sellDepthNearTop > 0
+          ? Number((buyDepthNearTop / sellDepthNearTop).toFixed(4))
+          : 0;
       const sellabilityScore = calcSellabilityScore(
         spreadPercent,
         bidToAskDepthRatio,
@@ -437,7 +444,8 @@ function parseSteamPopularItem(raw: unknown): SteamPopularItem | null {
   }
 
   const item = raw as SteamSearchResult;
-  const hashName = asNonEmptyString(item.hash_name) ?? asNonEmptyString(item.name);
+  const hashName =
+    asNonEmptyString(item.hash_name) ?? asNonEmptyString(item.name);
   const title = asNonEmptyString(item.name) ?? asNonEmptyString(item.hash_name);
   const sellPrice = toNonNegativeInt(item.sell_price);
   const sellerProceeds = toNonNegativeInt(item.sale_price);
@@ -448,7 +456,8 @@ function parseSteamPopularItem(raw: unknown): SteamPopularItem | null {
   }
 
   const parsedSellerProceeds =
-    sellerProceeds ?? parsePriceToCents(asNonEmptyString(item.sale_price_text) ?? '');
+    sellerProceeds ??
+    parsePriceToCents(asNonEmptyString(item.sale_price_text) ?? '');
 
   return {
     hashName,
